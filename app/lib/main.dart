@@ -122,9 +122,7 @@ class AuthPage extends StatefulWidget {
 }
 
 class _AuthPageState extends State<AuthPage> {
-  final srv = TextEditingController(text: app.server);
   final phone = TextEditingController();
-  final name = TextEditingController();
   final pass = TextEditingController();
   bool reg = false, busy = false;
   String? err;
@@ -135,7 +133,7 @@ class _AuthPageState extends State<AuthPage> {
       err = null;
     });
     try {
-      await app.auth(reg, srv.text, phone.text, pass.text, name.text);
+      await app.auth(reg, phone.text, pass.text);
     } on ApiError catch (e) {
       if (mounted) setState(() => err = e.message);
     } catch (e) {
@@ -166,9 +164,7 @@ class _AuthPageState extends State<AuthPage> {
               const SizedBox(height: 4),
               Text('Chat simpel & cepat', textAlign: TextAlign.center, style: TextStyle(color: muted(context))),
               const SizedBox(height: 28),
-              field(srv, 'Alamat server (contoh: auvyk.onrender.com)', type: TextInputType.url),
               field(phone, 'Nomor telepon', type: TextInputType.phone),
-              if (reg) field(name, 'Nama'),
               field(pass, 'Password', obscure: true),
               if (err != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(err!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
               FilledButton(

@@ -18,7 +18,8 @@ class ApiError implements Exception {
 }
 
 class AppState extends ChangeNotifier {
-  String server = '';
+  static const configuredServer = String.fromEnvironment('AUVYK_SERVER', defaultValue: '');
+  String server = configuredServer;
   String? token;
   J? me;
   bool dark = false;
@@ -49,7 +50,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> init() async {
     final p = await SharedPreferences.getInstance();
-    server = p.getString('server') ?? '';
+    server = configuredServer.isNotEmpty ? _norm(configuredServer) : (p.getString('server') ?? '');
     token = p.getString('token');
     dark = p.getBool('dark') ?? false;
     final m = p.getString('me');
@@ -109,11 +110,10 @@ class AppState extends ChangeNotifier {
   }
 
   // ---------- auth ----------
-  Future<void> auth(bool register, String srv, String phone, String pass, String name) async {
-    server = _norm(srv);
-    if (server.isEmpty) throw ApiError('Isi alamat server dulu');
+  Future<void> auth(bool register, String phone, String pass) async {
+    if (server.isEmpty) throw ApiError('Server aplikasi belum dikonfigurasi');
     final d = await _call('POST', register ? '/api/register' : '/api/login',
-        {'phone': phone, 'password': pass, 'name': name});
+        {'phone': phone, 'password': pass});
     token = d['token'] as String;
     me = _j(d['user']);
     await _save();

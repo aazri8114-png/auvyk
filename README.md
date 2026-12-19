@@ -11,7 +11,7 @@ UI simpel (hitam-putih + 1 warna aksen), fokus ke fitur. Terdiri dari:
 
 ## Fitur v1
 
-Akun: daftar & login (nomor + password), edit profil (nama, username, bio), logout, sesi tersimpan.
+Akun: daftar & login (nomor + password, tanpa OTP), nama profil otomatis menggunakan nomor telepon dan dapat diubah dari Pengaturan, edit username dan bio, logout, sesi tersimpan.
 Chat pribadi realtime: kirim/terima, balas, edit, hapus untuk semua, salin, reaksi emoji, indikator mengetik, online, centang terkirim/terbaca, pemisah tanggal, jumlah belum dibaca, blokir/buka blokir.
 Grup: buat grup, anggota, nama pengirim, keluar grup.
 Kontak: cari pengguna lewat nama, @username, atau nomor lengkap.
@@ -61,4 +61,4 @@ Environment variable:
 
 Catatan: disk gratis Render itu sementara (data hilang saat restart). Untuk data awet pakai Railway Volume atau VPS.
 
-Di app, isi kolom **Alamat server** dengan URL server (contoh `auvyk.onrender.com`). Pakai HTTPS untuk server publik.
+Alamat server tidak dimasukkan oleh pengguna di layar login. Untuk GitHub Actions, buat Repository Variable bernama `AUVYK_SERVER` melalui Settings → Secrets and variables → Actions → Variables, lalu isi URL backend yang benar-benar sudah di-deploy (contoh format: `https://nama-service.onrender.com`). Workflow akan memasukkan alamat tersebut ke APK saat build. Untuk build manual gunakan `flutter build apk --release --dart-define=AUVYK_SERVER=https://alamat-backend-anda`. Backend harus menyediakan endpoint `/api/register`, `/api/login`, dan `/api/me`. Pakai HTTPS untuk server publik.

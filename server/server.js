@@ -95,10 +95,9 @@ app.get('/', (_, res) => res.send('AUVYK server OK'));
 
 app.post('/api/register', limit, (req, res) => {
   const phone = normPhone(req.body.phone);
-  const name = String(req.body.name || '').trim().slice(0, 40);
+  const name = `+${phone}`;
   const password = String(req.body.password || '');
   if (phone.length < 8 || phone.length > 15) return res.status(400).json({ error: 'Nomor telepon tidak valid' });
-  if (!name) return res.status(400).json({ error: 'Nama wajib diisi' });
   if (password.length < 6) return res.status(400).json({ error: 'Password minimal 6 karakter' });
   try {
     const id = db.prepare('insert into users(phone,name,pass) values(?,?,?)').run(phone, name, bcrypt.hashSync(password, 10)).lastInsertRowid;
@@ -121,7 +120,6 @@ app.put('/api/me', auth, (req, res) => {
   const name = String(req.body.name || '').trim().slice(0, 40);
   const bio = String(req.body.bio || '').trim().slice(0, 140);
   let username = String(req.body.username || '').trim().toLowerCase().replace(/^@/, '');
-  if (!name) return res.status(400).json({ error: 'Nama wajib diisi' });
   if (username && !/^[a-z0-9_]{3,20}$/.test(username)) return res.status(400).json({ error: 'Username 3-20 karakter: huruf kecil, angka, _' });
   try {
     db.prepare('update users set name=?,bio=?,username=? where id=?').run(name, bio, username || null, req.uid);
