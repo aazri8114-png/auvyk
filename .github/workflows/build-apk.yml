@@ -1,0 +1,56 @@
+name: Build AUVYK APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate Android project
+        run: |
+          flutter create --platforms=android --org com.auvyk --project-name auvyk _out
+          rm -rf _out/lib _out/test _out/pubspec.yaml
+          cp -r app/lib _out/lib
+          cp app/pubspec.yaml _out/pubspec.yaml
+          M=_out/android/app/src/main/AndroidManifest.xml
+          sed -i 's|<manifest xmlns:android="http://schemas.android.com/apk/res/android">|&\n    <uses-permission android:name="android.permission.INTERNET"/>|' $M
+          sed -i 's|android:label="[^"]*"|android:label="AUVYK"|' $M
+          sed -i 's|<application|<application android:usesCleartextTraffic="true"|' $M
+
+      - name: Build APK
+        working-directory: _out
+        run: |
+          flutter pub get
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk ../AUVYK.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AUVYK-apk
+          path: AUVYK.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: AUVYK v1.0.${{ github.run_number }}
+          body: "AUVYK chat app. Created by azriinotdev | TikTok: realajriinii | Telegram: nobledevelopment"
+          files: AUVYK.apk

@@ -1,0 +1,308 @@
+// AUVYK server - created by azriinotdev | tiktok: realajriinii | telegram: nobledevelopment
+const express = require('express');
+const http = require('http');
+const { WebSocketServer } = require('ws');
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
+const Database = require('better-sqlite3');
+
+const PORT = process.env.PORT || 3000;
+const SECRET = process.env.JWT_SECRET || 'ganti-secret-ini-di-production';
+const CC = process.env.DEFAULT_COUNTRY_CODE || '62';
+
+const db = new Database(process.env.DB_PATH || 'auvyk.db');
+db.pragma('journal_mode = WAL');
+db.exec(`
+create table if not exists users(id integer primary key autoincrement, phone text unique not null, username text unique, name text not null, bio text default '', pass text not null, last_seen integer default 0);
+create table if not exists chats(id integer primary key autoincrement, type text not null, name text, created_by integer, created_at integer default 0);
+create table if not exists members(chat_id integer, user_id integer, role text default 'member', last_read integer default 0, primary key(chat_id,user_id));
+create table if not exists messages(id integer primary key autoincrement, chat_id integer not null, sender_id integer not null, text text not null default '', reply_to integer, created_at integer not null, edited integer default 0, deleted integer default 0);
+create index if not exists idx_msg_chat on messages(chat_id,id);
+create table if not exists reactions(message_id integer, user_id integer, emoji text, primary key(message_id,user_id));
+create table if not exists blocks(user_id integer, blocked_id integer, primary key(user_id,blocked_id));
+`);
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '100kb' }));
+
+// ---------- helpers ----------
+const normPhone = (p) => {
+  let d = String(p || '').replace(/\D/g, '');
+  if (d.startsWith('0')) d = CC + d.slice(1);
+  return d;
+};
+const pub = (u) => ({ id: u.id, name: u.name, username: u.username, bio: u.bio, lastSeen: u.last_seen });
+const self = (u) => ({ ...pub(u), phone: u.phone });
+const isMember = (chatId, uid) => !!db.prepare('select 1 from members where chat_id=? and user_id=?').get(+chatId, uid);
+const isBlocked = (by, who) => !!db.prepare('select 1 from blocks where user_id=? and blocked_id=?').get(by, who);
+
+const hits = new Map();
+function limit(req, res, next) {
+  const now = Date.now();
+  const a = (hits.get(req.ip) || []).filter((t) => now - t < 600000);
+  if (a.length >= 30) return res.status(429).json({ error: 'Terlalu banyak percobaan, coba lagi nanti' });
+  a.push(now);
+  hits.set(req.ip, a);
+  next();
+}
+
+function auth(req, res, next) {
+  try {
+    const t = (req.headers.authorization || '').replace('Bearer ', '');
+    req.uid = jwt.verify(t, SECRET).uid;
+    if (!db.prepare('select 1 from users where id=?').get(req.uid)) throw new Error('x');
+    next();
+  } catch {
+    res.status(401).json({ error: 'Sesi tidak valid' });
+  }
+}
+
+function msgOut(m) {
+  const rs = db.prepare('select user_id,emoji from reactions where message_id=?').all(m.id);
+  const reactions = {};
+  for (const r of rs) (reactions[r.emoji] ||= []).push(r.user_id);
+  const s = db.prepare('select name from users where id=?').get(m.sender_id);
+  return {
+    id: m.id, chatId: m.chat_id, senderId: m.sender_id, senderName: s ? s.name : '',
+    text: m.deleted ? '' : m.text, replyTo: m.reply_to, createdAt: m.created_at,
+    edited: !!m.edited, deleted: !!m.deleted, reactions,
+  };
+}
+
+function chatsFor(uid) {
+  const rows = db.prepare('select c.*,m.last_read from chats c join members m on m.chat_id=c.id where m.user_id=?').all(uid);
+  const out = rows.map((c) => {
+    const others = db.prepare('select u.id,u.name,m.last_read from members m join users u on u.id=m.user_id where m.chat_id=? and m.user_id!=?').all(c.id, uid);
+    const last = db.prepare('select * from messages where chat_id=? order by id desc limit 1').get(c.id);
+    const unread = db.prepare('select count(*) n from messages where chat_id=? and id>? and sender_id!=? and deleted=0').get(c.id, c.last_read, uid).n;
+    const peer = c.type === 'direct' ? others[0] : null;
+    return {
+      id: c.id, type: c.type,
+      title: c.type === 'direct' ? (peer ? peer.name : 'Pengguna') : c.name,
+      peerId: peer ? peer.id : null, memberCount: others.length + 1, unread,
+      readUpTo: others.length ? Math.min(...others.map((o) => o.last_read)) : 0,
+      last: last ? { text: last.deleted ? 'Pesan dihapus' : last.text, createdAt: last.created_at, senderId: last.sender_id } : null,
+      sortKey: last ? last.created_at : c.created_at,
+    };
+  });
+  out.sort((a, b) => b.sortKey - a.sortKey);
+  return out;
+}
+
+// ---------- REST ----------
+app.get('/', (_, res) => res.send('AUVYK server OK'));
+
+app.post('/api/register', limit, (req, res) => {
+  const phone = normPhone(req.body.phone);
+  const name = String(req.body.name || '').trim().slice(0, 40);
+  const password = String(req.body.password || '');
+  if (phone.length < 8 || phone.length > 15) return res.status(400).json({ error: 'Nomor telepon tidak valid' });
+  if (!name) return res.status(400).json({ error: 'Nama wajib diisi' });
+  if (password.length < 6) return res.status(400).json({ error: 'Password minimal 6 karakter' });
+  try {
+    const id = db.prepare('insert into users(phone,name,pass) values(?,?,?)').run(phone, name, bcrypt.hashSync(password, 10)).lastInsertRowid;
+    const u = db.prepare('select * from users where id=?').get(id);
+    res.json({ token: jwt.sign({ uid: u.id }, SECRET, { expiresIn: '90d' }), user: self(u) });
+  } catch {
+    res.status(409).json({ error: 'Nomor sudah terdaftar' });
+  }
+});
+
+app.post('/api/login', limit, (req, res) => {
+  const u = db.prepare('select * from users where phone=?').get(normPhone(req.body.phone));
+  if (!u || !bcrypt.compareSync(String(req.body.password || ''), u.pass)) return res.status(401).json({ error: 'Nomor atau password salah' });
+  res.json({ token: jwt.sign({ uid: u.id }, SECRET, { expiresIn: '90d' }), user: self(u) });
+});
+
+app.get('/api/me', auth, (req, res) => res.json({ user: self(db.prepare('select * from users where id=?').get(req.uid)) }));
+
+app.put('/api/me', auth, (req, res) => {
+  const name = String(req.body.name || '').trim().slice(0, 40);
+  const bio = String(req.body.bio || '').trim().slice(0, 140);
+  let username = String(req.body.username || '').trim().toLowerCase().replace(/^@/, '');
+  if (!name) return res.status(400).json({ error: 'Nama wajib diisi' });
+  if (username && !/^[a-z0-9_]{3,20}$/.test(username)) return res.status(400).json({ error: 'Username 3-20 karakter: huruf kecil, angka, _' });
+  try {
+    db.prepare('update users set name=?,bio=?,username=? where id=?').run(name, bio, username || null, req.uid);
+  } catch {
+    return res.status(409).json({ error: 'Username sudah dipakai' });
+  }
+  res.json({ user: self(db.prepare('select * from users where id=?').get(req.uid)) });
+});
+
+app.get('/api/users/search', auth, (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase().replace(/^@/, '');
+  if (!q) return res.json({ users: [] });
+  const ph = normPhone(q);
+  const phone = ph.length >= 8 ? ph : '-';
+  const rows = db.prepare('select * from users where id!=? and (lower(name) like ? or lower(username) like ? or phone=?) limit 20').all(req.uid, `%${q}%`, `%${q}%`, phone);
+  res.json({ users: rows.map(pub) });
+});
+
+app.get('/api/chats', auth, (req, res) => res.json({ chats: chatsFor(req.uid) }));
+
+app.post('/api/chats/direct', auth, (req, res) => {
+  const other = +req.body.userId;
+  if (!other || other === req.uid) return res.status(400).json({ error: 'Pengguna tidak valid' });
+  if (!db.prepare('select 1 from users where id=?').get(other)) return res.status(404).json({ error: 'Pengguna tidak ditemukan' });
+  const ex = db.prepare("select c.id from chats c where c.type='direct' and exists(select 1 from members where chat_id=c.id and user_id=?) and exists(select 1 from members where chat_id=c.id and user_id=?)").get(req.uid, other);
+  if (ex) return res.json({ chatId: ex.id });
+  const id = db.transaction(() => {
+    const cid = db.prepare("insert into chats(type,created_by,created_at) values('direct',?,?)").run(req.uid, Date.now()).lastInsertRowid;
+    const im = db.prepare('insert into members(chat_id,user_id) values(?,?)');
+    im.run(cid, req.uid); im.run(cid, other);
+    return Number(cid);
+  })();
+  res.json({ chatId: id });
+});
+
+app.post('/api/chats/group', auth, (req, res) => {
+  const name = String(req.body.name || '').trim().slice(0, 40);
+  const ids = [...new Set((req.body.memberIds || []).map(Number))].filter((x) => x && x !== req.uid && db.prepare('select 1 from users where id=?').get(x));
+  if (!name) return res.status(400).json({ error: 'Nama grup wajib diisi' });
+  if (!ids.length) return res.status(400).json({ error: 'Pilih minimal 1 anggota' });
+  const id = db.transaction(() => {
+    const cid = db.prepare("insert into chats(type,name,created_by,created_at) values('group',?,?,?)").run(name, req.uid, Date.now()).lastInsertRowid;
+    db.prepare("insert into members(chat_id,user_id,role) values(?,?,'admin')").run(cid, req.uid);
+    for (const m of ids) db.prepare('insert into members(chat_id,user_id) values(?,?)').run(cid, m);
+    return Number(cid);
+  })();
+  for (const m of ids) emit(m, { type: 'chats_changed' });
+  res.json({ chatId: id });
+});
+
+app.get('/api/chats/:id/messages', auth, (req, res) => {
+  if (!isMember(req.params.id, req.uid)) return res.status(403).json({ error: 'Bukan anggota' });
+  const rows = db.prepare('select * from (select * from messages where chat_id=? order by id desc limit 200) order by id').all(+req.params.id);
+  res.json({ messages: rows.map(msgOut) });
+});
+
+app.post('/api/chats/:id/leave', auth, (req, res) => {
+  const c = db.prepare("select * from chats where id=? and type='group'").get(+req.params.id);
+  if (!c || !isMember(c.id, req.uid)) return res.status(404).json({ error: 'Grup tidak ditemukan' });
+  db.prepare('delete from members where chat_id=? and user_id=?').run(c.id, req.uid);
+  res.json({ ok: true });
+});
+
+app.post('/api/block', auth, (req, res) => {
+  const who = +req.body.userId;
+  if (!who || who === req.uid) return res.status(400).json({ error: 'Pengguna tidak valid' });
+  if (req.body.block === false) db.prepare('delete from blocks where user_id=? and blocked_id=?').run(req.uid, who);
+  else db.prepare('insert or ignore into blocks(user_id,blocked_id) values(?,?)').run(req.uid, who);
+  res.json({ ok: true });
+});
+
+app.use((err, _req, res, _next) => res.status(500).json({ error: 'Kesalahan server' }));
+
+// ---------- WebSocket ----------
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server, path: '/ws' });
+const sockets = new Map();
+
+function emit(uid, payload) {
+  const s = sockets.get(uid);
+  if (s) for (const w of s) if (w.readyState === 1) w.send(JSON.stringify(payload));
+}
+function emitChat(chatId, payload, except) {
+  for (const m of db.prepare('select user_id from members where chat_id=?').all(chatId)) if (m.user_id !== except) emit(m.user_id, payload);
+}
+function emitAll(payload) { for (const uid of sockets.keys()) emit(uid, payload); }
+function emitRead(chatId) {
+  const ms = db.prepare('select user_id,last_read from members where chat_id=?').all(chatId);
+  for (const m of ms) {
+    const o = ms.filter((x) => x.user_id !== m.user_id).map((x) => x.last_read);
+    emit(m.user_id, { type: 'read', chatId, readUpTo: o.length ? Math.min(...o) : 0 });
+  }
+}
+
+function handle(uid, d) {
+  const t = d.type;
+  const chatId = +d.chatId;
+  if (t === 'typing') {
+    if (isMember(chatId, uid)) emitChat(chatId, { type: 'typing', chatId, userId: uid }, uid);
+    return;
+  }
+  if (t === 'read') {
+    if (!isMember(chatId, uid)) return;
+    db.prepare('update members set last_read=max(last_read,?) where chat_id=? and user_id=?').run(+d.upTo || 0, chatId, uid);
+    emitRead(chatId);
+    return;
+  }
+  if (t === 'send') {
+    const text = String(d.text || '').trim().slice(0, 4000);
+    if (!text || !isMember(chatId, uid)) return;
+    const chat = db.prepare('select * from chats where id=?').get(chatId);
+    if (chat.type === 'direct') {
+      const peer = db.prepare('select user_id from members where chat_id=? and user_id!=?').get(chatId, uid);
+      if (peer && isBlocked(peer.user_id, uid)) return emit(uid, { type: 'error', text: 'Pesan tidak dapat dikirim' });
+      if (peer && isBlocked(uid, peer.user_id)) return emit(uid, { type: 'error', text: 'Buka blokir untuk mengirim pesan' });
+    }
+    let reply = null;
+    if (d.replyTo) {
+      const r = db.prepare('select id from messages where id=? and chat_id=?').get(+d.replyTo, chatId);
+      reply = r ? r.id : null;
+    }
+    const id = db.prepare('insert into messages(chat_id,sender_id,text,reply_to,created_at) values(?,?,?,?,?)').run(chatId, uid, text, reply, Date.now()).lastInsertRowid;
+    emitChat(chatId, { type: 'message', message: msgOut(db.prepare('select * from messages where id=?').get(id)) });
+    return;
+  }
+  if (t === 'edit' || t === 'delete' || t === 'react') {
+    const m = db.prepare('select * from messages where id=?').get(+d.id);
+    if (!m || m.deleted || !isMember(m.chat_id, uid)) return;
+    if (t === 'edit' || t === 'delete') {
+      if (m.sender_id !== uid) return;
+      if (t === 'edit') {
+        const text = String(d.text || '').trim().slice(0, 4000);
+        if (!text) return;
+        db.prepare('update messages set text=?,edited=1 where id=?').run(text, m.id);
+      } else {
+        db.prepare("update messages set deleted=1,text='' where id=?").run(m.id);
+        db.prepare('delete from reactions where message_id=?').run(m.id);
+      }
+    } else {
+      const emoji = String(d.emoji || '').slice(0, 8);
+      if (!emoji) return;
+      const ex = db.prepare('select emoji from reactions where message_id=? and user_id=?').get(m.id, uid);
+      if (ex && ex.emoji === emoji) db.prepare('delete from reactions where message_id=? and user_id=?').run(m.id, uid);
+      else db.prepare('insert or replace into reactions(message_id,user_id,emoji) values(?,?,?)').run(m.id, uid, emoji);
+    }
+    emitChat(m.chat_id, { type: 'message_updated', message: msgOut(db.prepare('select * from messages where id=?').get(m.id)) });
+  }
+}
+
+wss.on('connection', (ws, req) => {
+  let uid;
+  try {
+    uid = jwt.verify(new URL(req.url, 'http://x').searchParams.get('token'), SECRET).uid;
+  } catch { return ws.close(4001); }
+  ws.alive = true;
+  ws.on('pong', () => { ws.alive = true; });
+  if (!sockets.has(uid)) sockets.set(uid, new Set());
+  const first = sockets.get(uid).size === 0;
+  sockets.get(uid).add(ws);
+  ws.send(JSON.stringify({ type: 'online', ids: [...sockets.keys()] }));
+  if (first) emitAll({ type: 'presence', userId: uid, online: true });
+  ws.on('message', (raw) => {
+    try { handle(uid, JSON.parse(raw)); } catch { emit(uid, { type: 'error', text: 'Permintaan tidak valid' }); }
+  });
+  ws.on('close', () => {
+    const s = sockets.get(uid);
+    s.delete(ws);
+    if (!s.size) {
+      sockets.delete(uid);
+      db.prepare('update users set last_seen=? where id=?').run(Date.now(), uid);
+      emitAll({ type: 'presence', userId: uid, online: false });
+    }
+  });
+});
+
+setInterval(() => {
+  wss.clients.forEach((w) => {
+    if (w.alive === false) return w.terminate();
+    w.alive = false;
+    w.ping();
+  });
+}, 30000);
+
+server.listen(PORT, () => console.log('AUVYK server jalan di port ' + PORT));
