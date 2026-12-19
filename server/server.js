@@ -8,12 +8,19 @@ const Database = require('better-sqlite3');
 
 const PORT = process.env.PORT || 3000;
 const SECRET = process.env.JWT_SECRET || 'ganti-secret-ini-di-production';
-const CC = process.env.DEFAULT_COUNTRY_CODE || '62';
 
 const db = new Database(process.env.DB_PATH || 'auvyk.db');
 db.pragma('journal_mode = WAL');
+{
+  const cols = db.prepare('pragma table_info(users)').all();
+  if (cols.length && !cols.some((c) => c.name === 'email')) {
+    console.warn('Skema lama (nomor HP) terdeteksi: database direset ke skema email.');
+    db.exec('drop table if exists users; drop table if exists chats; drop table if exists members; drop table if exists messages; drop table if exists reactions; drop table if exists blocks;');
+  }
+}
 db.exec(`
-create table if not exists users(id integer primary key autoincrement, phone text unique not null, username text unique, name text not null, bio text default '', pass text not null, last_seen integer default 0);
+create table if not exists users(id integer primary key autoincrement, email text unique not null, username text unique, name text not null default '', bio text default '', pass text not null, last_seen integer default 0);
+create table if not exists usernames(username text primary key, user_id integer not null);
 create table if not exists chats(id integer primary key autoincrement, type text not null, name text, created_by integer, created_at integer default 0);
 create table if not exists members(chat_id integer, user_id integer, role text default 'member', last_read integer default 0, primary key(chat_id,user_id));
 create table if not exists messages(id integer primary key autoincrement, chat_id integer not null, sender_id integer not null, text text not null default '', reply_to integer, created_at integer not null, edited integer default 0, deleted integer default 0);
@@ -27,13 +34,27 @@ app.set('trust proxy', 1);
 app.use(express.json({ limit: '100kb' }));
 
 // ---------- helpers ----------
-const normPhone = (p) => {
-  let d = String(p || '').replace(/\D/g, '');
-  if (d.startsWith('0')) d = CC + d.slice(1);
-  return d;
-};
+const normEmail = (e) => String(e || '').trim().toLowerCase();
+const RESERVED = ['admin', 'auvyk', 'support', 'system', 'official', 'moderator', 'help'];
+
+// Tingkat kekuatan password: 0 Sangat lemah, 1 Lemah, 2 Sedang, 3 Kuat, 4 Sangat kuat
+function pwLevel(pw, email = '') {
+  const p = String(pw);
+  const low = p.toLowerCase();
+  const local = email.split('@')[0];
+  const common = ['password', '12345678', '123456789', 'qwerty', '11111111', 'iloveyou', 'admin123', 'auvyk', 'abcdefgh'];
+  if (p.length < 8 || common.some((c) => low.includes(c)) || (local.length >= 3 && low.includes(local))) return 0;
+  let s = 1;
+  if (p.length >= 12) s++;
+  if (/[a-z]/.test(p) && /[A-Z]/.test(p)) s++;
+  if (/\d/.test(p)) s++;
+  if (/[^A-Za-z0-9]/.test(p)) s++;
+  return s <= 2 ? 1 : s - 1;
+}
+const validUsername = (u) => /^[a-z0-9_]{3,20}$/.test(u) && !RESERVED.includes(u);
+const usernameTaken = (u) => !!db.prepare('select 1 from usernames where username=?').get(u);
 const pub = (u) => ({ id: u.id, name: u.name, username: u.username, bio: u.bio, lastSeen: u.last_seen });
-const self = (u) => ({ ...pub(u), phone: u.phone });
+const self = (u) => ({ ...pub(u), email: u.email });
 const isMember = (chatId, uid) => !!db.prepare('select 1 from members where chat_id=? and user_id=?').get(+chatId, uid);
 const isBlocked = (by, who) => !!db.prepare('select 1 from blocks where user_id=? and blocked_id=?').get(by, who);
 
@@ -94,47 +115,66 @@ function chatsFor(uid) {
 app.get('/', (_, res) => res.send('AUVYK server OK'));
 
 app.post('/api/register', limit, (req, res) => {
-  const phone = normPhone(req.body.phone);
-  const name = `+${phone}`;
+  const email = normEmail(req.body.email);
   const password = String(req.body.password || '');
-  if (phone.length < 8 || phone.length > 15) return res.status(400).json({ error: 'Nomor telepon tidak valid' });
-  if (password.length < 6) return res.status(400).json({ error: 'Password minimal 6 karakter' });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || email.length > 120) return res.status(400).json({ error: 'Email tidak valid' });
+  if (pwLevel(password, email) < 2) return res.status(400).json({ error: 'Password terlalu lemah. Minimal tingkat Sedang' });
   try {
-    const id = db.prepare('insert into users(phone,name,pass) values(?,?,?)').run(phone, name, bcrypt.hashSync(password, 10)).lastInsertRowid;
+    const id = db.prepare('insert into users(email,pass) values(?,?)').run(email, bcrypt.hashSync(password, 10)).lastInsertRowid;
     const u = db.prepare('select * from users where id=?').get(id);
     res.json({ token: jwt.sign({ uid: u.id }, SECRET, { expiresIn: '90d' }), user: self(u) });
   } catch {
-    res.status(409).json({ error: 'Nomor sudah terdaftar' });
+    res.status(409).json({ error: 'Email sudah terdaftar' });
   }
 });
 
 app.post('/api/login', limit, (req, res) => {
-  const u = db.prepare('select * from users where phone=?').get(normPhone(req.body.phone));
-  if (!u || !bcrypt.compareSync(String(req.body.password || ''), u.pass)) return res.status(401).json({ error: 'Nomor atau password salah' });
+  const u = db.prepare('select * from users where email=?').get(normEmail(req.body.email));
+  if (!u || !bcrypt.compareSync(String(req.body.password || ''), u.pass)) return res.status(401).json({ error: 'Email atau password salah' });
   res.json({ token: jwt.sign({ uid: u.id }, SECRET, { expiresIn: '90d' }), user: self(u) });
 });
 
 app.get('/api/me', auth, (req, res) => res.json({ user: self(db.prepare('select * from users where id=?').get(req.uid)) }));
 
-app.put('/api/me', auth, (req, res) => {
+app.get('/api/username/check', auth, (req, res) => {
+  const u = String(req.query.u || '').trim().toLowerCase().replace(/^@/, '');
+  if (!/^[a-z0-9_]{3,20}$/.test(u)) return res.json({ available: false, reason: '3-20 karakter: huruf kecil, angka, _' });
+  if (RESERVED.includes(u) || usernameTaken(u)) return res.json({ available: false, reason: 'Username sudah dipakai' });
+  res.json({ available: true });
+});
+
+// Dipanggil sekali setelah daftar: nama + username unik permanen
+app.post('/api/setup', auth, (req, res) => {
+  const cur = db.prepare('select * from users where id=?').get(req.uid);
+  if (cur.username) return res.status(400).json({ error: 'Username sudah diatur dan tidak bisa diganti' });
   const name = String(req.body.name || '').trim().slice(0, 40);
-  const bio = String(req.body.bio || '').trim().slice(0, 140);
-  let username = String(req.body.username || '').trim().toLowerCase().replace(/^@/, '');
-  if (username && !/^[a-z0-9_]{3,20}$/.test(username)) return res.status(400).json({ error: 'Username 3-20 karakter: huruf kecil, angka, _' });
+  const u = String(req.body.username || '').trim().toLowerCase().replace(/^@/, '');
+  if (!name) return res.status(400).json({ error: 'Nama wajib diisi' });
+  if (!validUsername(u)) return res.status(400).json({ error: 'Username 3-20 karakter: huruf kecil, angka, _' });
   try {
-    db.prepare('update users set name=?,bio=?,username=? where id=?').run(name, bio, username || null, req.uid);
+    db.transaction(() => {
+      db.prepare('insert into usernames(username,user_id) values(?,?)').run(u, req.uid);
+      db.prepare('update users set name=?,username=? where id=?').run(name, u, req.uid);
+    })();
   } catch {
     return res.status(409).json({ error: 'Username sudah dipakai' });
   }
   res.json({ user: self(db.prepare('select * from users where id=?').get(req.uid)) });
 });
 
+// Username tidak bisa diubah; hanya nama dan bio
+app.put('/api/me', auth, (req, res) => {
+  const name = String(req.body.name || '').trim().slice(0, 40);
+  const bio = String(req.body.bio || '').trim().slice(0, 140);
+  if (!name) return res.status(400).json({ error: 'Nama wajib diisi' });
+  db.prepare('update users set name=?,bio=? where id=?').run(name, bio, req.uid);
+  res.json({ user: self(db.prepare('select * from users where id=?').get(req.uid)) });
+});
+
 app.get('/api/users/search', auth, (req, res) => {
   const q = String(req.query.q || '').trim().toLowerCase().replace(/^@/, '');
   if (!q) return res.json({ users: [] });
-  const ph = normPhone(q);
-  const phone = ph.length >= 8 ? ph : '-';
-  const rows = db.prepare('select * from users where id!=? and (lower(name) like ? or lower(username) like ? or phone=?) limit 20').all(req.uid, `%${q}%`, `%${q}%`, phone);
+  const rows = db.prepare('select * from users where id!=? and username is not null and (lower(name) like ? or lower(username) like ? or email=?) limit 20').all(req.uid, `%${q}%`, `%${q}%`, q);
   res.json({ users: rows.map(pub) });
 });
 

@@ -79,7 +79,9 @@ class Root extends StatelessWidget {
             ? const Scaffold(body: Center(child: Text('AUVYK', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, letterSpacing: 4))))
             : app.me == null
                 ? const AuthPage()
-                : const HomePage(),
+                : app.me!['username'] == null
+                    ? const SetupPage()
+                    : const HomePage(),
       ),
     );
   }
@@ -115,6 +117,22 @@ class Avatar extends StatelessWidget {
 }
 
 // ======================= AUTH =======================
+// Tingkat: 0 Sangat lemah, 1 Lemah, 2 Sedang, 3 Kuat, 4 Sangat kuat (sama dengan server)
+int pwLevel(String p, String email) {
+  final low = p.toLowerCase();
+  final local = email.split('@').first.toLowerCase();
+  const common = ['password', '12345678', '123456789', 'qwerty', '11111111', 'iloveyou', 'admin123', 'auvyk', 'abcdefgh'];
+  if (p.length < 8 || common.any(low.contains) || (local.length >= 3 && low.contains(local))) return 0;
+  var s = 1;
+  if (p.length >= 12) s++;
+  if (RegExp(r'[a-z]').hasMatch(p) && RegExp(r'[A-Z]').hasMatch(p)) s++;
+  if (RegExp(r'\d').hasMatch(p)) s++;
+  if (RegExp(r'[^A-Za-z0-9]').hasMatch(p)) s++;
+  return s <= 2 ? 1 : s - 1;
+}
+
+const pwLabels = ['Sangat lemah', 'Lemah', 'Sedang', 'Kuat', 'Sangat kuat'];
+
 class AuthPage extends StatefulWidget {
   const AuthPage({super.key});
   @override
@@ -122,18 +140,23 @@ class AuthPage extends StatefulWidget {
 }
 
 class _AuthPageState extends State<AuthPage> {
-  final phone = TextEditingController();
+  final srv = TextEditingController(text: app.server);
+  final email = TextEditingController();
   final pass = TextEditingController();
-  bool reg = false, busy = false;
+  bool reg = false, busy = false, hide = true;
   String? err;
 
   Future<void> go() async {
+    if (reg && pwLevel(pass.text, email.text.trim().toLowerCase()) < 2) {
+      setState(() => err = 'Password terlalu lemah. Minimal tingkat Sedang');
+      return;
+    }
     setState(() {
       busy = true;
       err = null;
     });
     try {
-      await app.auth(reg, phone.text, pass.text);
+      await app.auth(reg, srv.text, email.text, pass.text);
     } on ApiError catch (e) {
       if (mounted) setState(() => err = e.message);
     } catch (e) {
@@ -142,15 +165,41 @@ class _AuthPageState extends State<AuthPage> {
     if (mounted) setState(() => busy = false);
   }
 
-  Widget field(TextEditingController c, String label, {bool obscure = false, TextInputType? type}) => Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: TextField(
-          controller: c,
-          obscureText: obscure,
-          keyboardType: type,
-          decoration: InputDecoration(labelText: label, border: const OutlineInputBorder()),
+  Widget meter() {
+    final lv = pwLevel(pass.text, email.text.trim().toLowerCase());
+    final shown = pass.text.isEmpty ? -1 : lv;
+    final tips = <String>[];
+    if (pass.text.length < 12) tips.add('12+ karakter');
+    if (!(RegExp(r'[a-z]').hasMatch(pass.text) && RegExp(r'[A-Z]').hasMatch(pass.text))) tips.add('huruf besar & kecil');
+    if (!RegExp(r'\d').hasMatch(pass.text)) tips.add('angka');
+    if (!RegExp(r'[^A-Za-z0-9]').hasMatch(pass.text)) tips.add('simbol');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          for (var i = 0; i < 4; i++)
+            Expanded(
+              child: Container(
+                height: 5,
+                margin: EdgeInsets.only(right: i < 3 ? 4 : 0),
+                decoration: BoxDecoration(
+                  color: i <= shown - 1 ? (shown <= 1 ? Theme.of(context).colorScheme.error : accent) : soft(context),
+                  borderRadius: BorderRadius.circular(3),
+                ),
+              ),
+            ),
+        ]),
+        const SizedBox(height: 6),
+        Text(
+          pass.text.isEmpty
+              ? 'Gunakan minimal 8 karakter'
+              : 'Keamanan: ${pwLabels[lv]}${lv < 2 ? ' (belum diterima)' : lv == 4 ? ' ✓' : ''}'
+                  '${lv < 4 && tips.isNotEmpty ? '\nTambah: ${tips.join(', ')}' : ''}',
+          style: TextStyle(fontSize: 12, color: muted(context)),
         ),
-      );
+      ]),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -164,8 +213,37 @@ class _AuthPageState extends State<AuthPage> {
               const SizedBox(height: 4),
               Text('Chat simpel & cepat', textAlign: TextAlign.center, style: TextStyle(color: muted(context))),
               const SizedBox(height: 28),
-              field(phone, 'Nomor telepon', type: TextInputType.phone),
-              field(pass, 'Password', obscure: true),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: TextField(
+                  controller: srv,
+                  keyboardType: TextInputType.url,
+                  decoration: const InputDecoration(labelText: 'Alamat server (contoh: auvyk.onrender.com)', border: OutlineInputBorder()),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: TextField(
+                  controller: email,
+                  keyboardType: TextInputType.emailAddress,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(labelText: 'Gmail / Email', border: OutlineInputBorder()),
+                ),
+              ),
+              Padding(
+                padding: EdgeInsets.only(bottom: reg ? 8 : 12),
+                child: TextField(
+                  controller: pass,
+                  obscureText: hide,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    labelText: 'Password',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(icon: Icon(hide ? Icons.visibility_off_outlined : Icons.visibility_outlined), onPressed: () => setState(() => hide = !hide)),
+                  ),
+                ),
+              ),
+              if (reg) meter(),
               if (err != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(err!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
               FilledButton(
                 onPressed: busy ? null : go,
@@ -175,13 +253,110 @@ class _AuthPageState extends State<AuthPage> {
                 ),
               ),
               TextButton(
-                onPressed: () => setState(() => reg = !reg),
+                onPressed: () => setState(() {
+                  reg = !reg;
+                  err = null;
+                }),
                 child: Text(reg ? 'Sudah punya akun? Masuk' : 'Belum punya akun? Daftar'),
               ),
               const SizedBox(height: 24),
               Text(credit, textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: muted(context))),
             ]),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+// ======================= SETUP (nama + username unik) =======================
+class SetupPage extends StatefulWidget {
+  const SetupPage({super.key});
+  @override
+  State<SetupPage> createState() => _SetupPageState();
+}
+
+class _SetupPageState extends State<SetupPage> {
+  final name = TextEditingController();
+  final user = TextEditingController();
+  bool? free;
+  String hint = '';
+  bool busy = false;
+  int _seq = 0;
+
+  Future<void> _check(String v) async {
+    final u = v.trim().toLowerCase();
+    final my = ++_seq;
+    if (!RegExp(r'^[a-z0-9_]{3,20}$').hasMatch(u)) {
+      setState(() {
+        free = false;
+        hint = u.isEmpty ? '' : '3-20 karakter: huruf kecil, angka, _';
+      });
+      return;
+    }
+    setState(() {
+      free = null;
+      hint = 'Memeriksa...';
+    });
+    try {
+      final ok = await app.usernameFree(u);
+      if (!mounted || my != _seq) return;
+      setState(() {
+        free = ok;
+        hint = ok ? '@$u tersedia' : 'Username sudah dipakai';
+      });
+    } catch (_) {
+      if (mounted && my == _seq) setState(() => hint = 'Tidak bisa memeriksa, cek koneksi');
+    }
+  }
+
+  Future<void> _save() async {
+    setState(() => busy = true);
+    try {
+      await app.setup(name.text.trim(), user.text.trim().toLowerCase());
+    } on ApiError catch (e) {
+      app.onToast?.call(e.message);
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ok = free == true && name.text.trim().isNotEmpty;
+    return Scaffold(
+      appBar: AppBar(actions: [TextButton(onPressed: app.logout, child: const Text('Keluar'))]),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const Text('Siapa nama kamu?', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 6),
+            Text('Nama ini tampil ke teman. Username (@) dibuat sekali, hanya ada satu di AUVYK, dan tidak bisa diganti atau dipakai orang lain.', style: TextStyle(color: muted(context))),
+            const SizedBox(height: 24),
+            TextField(
+              controller: name,
+              textCapitalization: TextCapitalization.words,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(labelText: 'Nama', hintText: 'contoh: azri', border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: user,
+              autocorrect: false,
+              onChanged: _check,
+              decoration: const InputDecoration(labelText: 'Username', hintText: 'azridevauvyk', prefixText: '@', border: OutlineInputBorder()),
+            ),
+            if (hint.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(hint, style: TextStyle(fontSize: 12, color: free == false ? Theme.of(context).colorScheme.error : (free == true ? accent : muted(context)))),
+              ),
+            const SizedBox(height: 24),
+            FilledButton(
+              onPressed: ok && !busy ? _save : null,
+              child: Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: busy ? const SizedBox(height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Lanjut')),
+            ),
+          ]),
         ),
       ),
     );
@@ -359,7 +534,7 @@ class _NewChatPageState extends State<NewChatPage> {
           child: TextField(
             controller: q,
             onChanged: _search,
-            decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Cari nama, @username, atau nomor lengkap', border: OutlineInputBorder()),
+            decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Cari nama, @username, atau email lengkap', border: OutlineInputBorder()),
           ),
         ),
         Expanded(
@@ -703,7 +878,6 @@ class SettingsView extends StatelessWidget {
 
   void _edit(BuildContext context) {
     final name = TextEditingController(text: app.me!['name']);
-    final user = TextEditingController(text: app.me!['username'] ?? '');
     final bio = TextEditingController(text: app.me!['bio'] ?? '');
     showDialog(
       context: context,
@@ -712,7 +886,6 @@ class SettingsView extends StatelessWidget {
         content: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             TextField(controller: name, decoration: const InputDecoration(labelText: 'Nama')),
-            TextField(controller: user, decoration: const InputDecoration(labelText: 'Username', prefixText: '@')),
             TextField(controller: bio, decoration: const InputDecoration(labelText: 'Bio')),
           ]),
         ),
@@ -721,7 +894,7 @@ class SettingsView extends StatelessWidget {
           FilledButton(
             onPressed: () async {
               try {
-                await app.updateProfile(name.text, user.text, bio.text);
+                await app.updateProfile(name.text, bio.text);
                 if (c.mounted) Navigator.pop(c);
               } on ApiError catch (e) {
                 app.onToast?.call(e.message);
@@ -746,7 +919,7 @@ class SettingsView extends StatelessWidget {
             title: Text(me['name'] ?? '', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18)),
             subtitle: Text([
               if (me['username'] != null) '@${me['username']}',
-              '+${me['phone']}',
+              '${me['email']}',
               if ((me['bio'] ?? '').toString().isNotEmpty) me['bio'],
             ].join('\n')),
             isThreeLine: true,

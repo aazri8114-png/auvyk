@@ -18,8 +18,7 @@ class ApiError implements Exception {
 }
 
 class AppState extends ChangeNotifier {
-  static const configuredServer = String.fromEnvironment('AUVYK_SERVER', defaultValue: '');
-  String server = configuredServer;
+  String server = '';
   String? token;
   J? me;
   bool dark = false;
@@ -50,7 +49,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> init() async {
     final p = await SharedPreferences.getInstance();
-    server = configuredServer.isNotEmpty ? _norm(configuredServer) : (p.getString('server') ?? '');
+    server = p.getString('server') ?? '';
     token = p.getString('token');
     dark = p.getBool('dark') ?? false;
     final m = p.getString('me');
@@ -110,15 +109,29 @@ class AppState extends ChangeNotifier {
   }
 
   // ---------- auth ----------
-  Future<void> auth(bool register, String phone, String pass) async {
-    if (server.isEmpty) throw ApiError('Server aplikasi belum dikonfigurasi');
+  Future<void> auth(bool register, String srv, String email, String pass) async {
+    server = _norm(srv);
+    if (server.isEmpty) throw ApiError('Isi alamat server dulu');
     final d = await _call('POST', register ? '/api/register' : '/api/login',
-        {'phone': phone, 'password': pass});
+        {'email': email.trim(), 'password': pass});
     token = d['token'] as String;
     me = _j(d['user']);
     await _save();
     _connect();
     notifyListeners();
+  }
+
+  Future<bool> usernameFree(String u) async {
+    final d = await _call('GET', '/api/username/check?u=${Uri.encodeQueryComponent(u)}');
+    return d['available'] == true;
+  }
+
+  Future<void> setup(String name, String username) async {
+    final d = await _call('POST', '/api/setup', {'name': name, 'username': username});
+    me = _j(d['user']);
+    await _save();
+    notifyListeners();
+    loadChats();
   }
 
   Future<void> logout() async {
@@ -143,8 +156,8 @@ class AppState extends ChangeNotifier {
     await _save();
   }
 
-  Future<void> updateProfile(String name, String username, String bio) async {
-    final d = await _call('PUT', '/api/me', {'name': name, 'username': username, 'bio': bio});
+  Future<void> updateProfile(String name, String bio) async {
+    final d = await _call('PUT', '/api/me', {'name': name, 'bio': bio});
     me = _j(d['user']);
     await _save();
     notifyListeners();

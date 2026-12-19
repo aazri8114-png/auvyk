@@ -11,14 +11,14 @@ UI simpel (hitam-putih + 1 warna aksen), fokus ke fitur. Terdiri dari:
 
 ## Fitur v1
 
-Akun: daftar & login (nomor + password, tanpa OTP), nama profil otomatis menggunakan nomor telepon dan dapat diubah dari Pengaturan, edit username dan bio, logout, sesi tersimpan.
+Akun: daftar & login (Gmail/email + password) dengan meter kekuatan password (minimal Sedang), setup nama + @username unik permanen setelah daftar, edit nama/bio, logout, sesi tersimpan.
 Chat pribadi realtime: kirim/terima, balas, edit, hapus untuk semua, salin, reaksi emoji, indikator mengetik, online, centang terkirim/terbaca, pemisah tanggal, jumlah belum dibaca, blokir/buka blokir.
 Grup: buat grup, anggota, nama pengirim, keluar grup.
-Kontak: cari pengguna lewat nama, @username, atau nomor lengkap.
+Kontak: cari pengguna lewat nama, @username, atau email lengkap.
 Pengaturan: mode gelap/terang, info server, kredit.
 Keamanan dasar: password di-hash (bcrypt), JWT, rate limit login, validasi anggota chat.
 
-Belum ada (roadmap di master feature list): OTP SMS, kirim media, status, komunitas, channel, telepon/video, E2EE, linked devices, backup, push notification, admin dashboard.
+Belum ada (roadmap di master feature list): verifikasi email (OTP), kirim media, status, komunitas, channel, telepon/video, E2EE, linked devices, backup, push notification, admin dashboard.
 
 ## Cara build APK lewat GitHub (tanpa PC)
 
@@ -57,8 +57,7 @@ Environment variable:
 |---|---|
 | `JWT_SECRET` | WAJIB diganti, string acak panjang |
 | `DB_PATH` | lokasi file database (arahkan ke volume/disk persisten) |
-| `DEFAULT_COUNTRY_CODE` | default `62` (nomor 08xx → 628xx) |
 
 Catatan: disk gratis Render itu sementara (data hilang saat restart). Untuk data awet pakai Railway Volume atau VPS.
 
-Alamat server tidak dimasukkan oleh pengguna di layar login. Untuk GitHub Actions, buat Repository Variable bernama `AUVYK_SERVER` melalui Settings → Secrets and variables → Actions → Variables, lalu isi URL backend yang benar-benar sudah di-deploy (contoh format: `https://nama-service.onrender.com`). Workflow akan memasukkan alamat tersebut ke APK saat build. Untuk build manual gunakan `flutter build apk --release --dart-define=AUVYK_SERVER=https://alamat-backend-anda`. Backend harus menyediakan endpoint `/api/register`, `/api/login`, dan `/api/me`. Pakai HTTPS untuk server publik.
+Di app, isi kolom **Alamat server** dengan URL server (contoh `auvyk.onrender.com`). Pakai HTTPS untuk server publik.
