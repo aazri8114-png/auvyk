@@ -4,10 +4,31 @@ const http = require('http');
 const { WebSocketServer } = require('ws');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
-const Database = require('better-sqlite3');
+// SQLite bawaan Node (>=22.5): tanpa kompilasi, jalan di Termux
+const { DatabaseSync } = require('node:sqlite');
+class Database {
+  constructor(file) { this.d = new DatabaseSync(file); }
+  exec(sql) { return this.d.exec(sql); }
+  pragma(p) { try { this.d.exec('pragma ' + p); } catch {} }
+  prepare(sql) {
+    const st = this.d.prepare(sql);
+    return {
+      run: (...a) => { const r = st.run(...a); return { changes: r.changes, lastInsertRowid: Number(r.lastInsertRowid) }; },
+      get: (...a) => st.get(...a),
+      all: (...a) => st.all(...a),
+    };
+  }
+  transaction(fn) {
+    return (...a) => {
+      this.d.exec('begin');
+      try { const r = fn(...a); this.d.exec('commit'); return r; } catch (e) { this.d.exec('rollback'); throw e; }
+    };
+  }
+}
 
 const PORT = process.env.PORT || 3000;
-const SECRET = process.env.JWT_SECRET || 'ganti-secret-ini-di-production';
+const SECRET = process.env.JWT_SECRET || require('crypto').randomBytes(32).toString('hex');
+if (!process.env.JWT_SECRET) console.warn('JWT_SECRET belum diisi: memakai kunci acak sementara (login akan keluar saat server restart).');
 
 const db = new Database(process.env.DB_PATH || 'auvyk.db');
 db.pragma('journal_mode = WAL');

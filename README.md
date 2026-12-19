@@ -61,3 +61,17 @@ Environment variable:
 Catatan: disk gratis Render itu sementara (data hilang saat restart). Untuk data awet pakai Railway Volume atau VPS.
 
 Di app, isi kolom **Alamat server** dengan URL server (contoh `auvyk.onrender.com`). Pakai HTTPS untuk server publik.
+
+## Server gratis tanpa kartu: jalankan di HP (Termux)
+
+```bash
+pkg update -y
+pkg install -y nodejs cloudflared unzip
+cd ~
+unzip -o ~/storage/downloads/auvyk.zip
+cd auvyk/server
+bash start.sh
+```
+
+Salin link `https://xxxx.trycloudflare.com` yang muncul ke kolom *Alamat server* di app.
+HP harus menyala, online, dan Termux dibiarkan terbuka. Link berubah tiap start ulang. Data tersimpan di file `auvyk.db` di HP.
